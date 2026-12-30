@@ -4,16 +4,17 @@
 
 Design and implement an automated backup and recovery solution for a Linux-based Docker homelab using a separate Windows machine as a network storage destination.
 
-The project focuses on data protection, cross-platform interoperability, secure access, infrastructure automation, and disaster recovery planning.
+The project focuses on data protection, cross-platform interoperability, secure access, infrastructure automation, operational resilience, and disaster recovery planning.
 
-**Status:** Core backup automation implemented and validated — unattended reliability improvements and expanded application coverage ongoing.
+**Status:** Core backup automation, automatic recovery, and centralized monitoring implemented and validated — sustained unattended reliability and expanded application coverage ongoing.
 
-**Last updated:** December 23, 2026
+**Last updated:** December 29, 2026
 
 ## Project Documentation
 
 - [Restore Validation](restore-validation.md)
 - [Scheduled Backup Automation](scheduled-backup-automation.md)
+- [Backup Monitoring and Resilience](backup-monitoring-and-resilience.md)
 
 ## Project Objectives
 
@@ -25,8 +26,12 @@ The project focuses on data protection, cross-platform interoperability, secure 
 - [x] Validate recovery through controlled restoration testing.
 - [x] Configure daily backup scheduling.
 - [x] Establish centralized execution logging.
-- [ ] Validate sustained unattended backup execution.
-- [ ] Implement automatic retries and failure notifications.
+- [x] Validate permanent timer execution and activation following reboot.
+- [x] Implement and validate automatic retries.
+- [x] Demonstrate automatic recovery following temporary destination unavailability.
+- [x] Implement backup freshness monitoring and notifications.
+- [x] Validate monitoring failure isolation.
+- [ ] Validate sustained unattended backup reliability.
 - [ ] Expand backup coverage to remaining Docker applications.
 - [ ] Evaluate additional offline backup storage.
 
@@ -48,6 +53,11 @@ The project focuses on data protection, cross-platform interoperability, secure 
 | Service management | systemd |
 | Operational logging | journald |
 | Integrity verification | SHA-256 |
+| Retry management | systemd restart policy and start rate limiting |
+| Monitoring | Uptime Kuma |
+| Notifications | Discord |
+| Monitoring integration | HTTP Push heartbeat using curl |
+| Credential management | Restricted root-owned configuration files |
 
 ## Recovery Objectives
 
@@ -56,12 +66,17 @@ The project focuses on data protection, cross-platform interoperability, secure 
 | Recovery Point Objective (RPO) | 24 hours |
 | Recovery Time Objective (RTO) | 4 hours |
 | Backup frequency | Daily at 7 PM |
+| Retry interval | 15 minutes |
+| Retry policy | Four permitted starts within a two-hour rate limit window |
+| Backup freshness threshold | 24 hours |
 | Retention | Seven days, minimum three archives |
 | Backup locations | Local and separate physical device |
 
 Application recovery has been successfully demonstrated through an isolated Portainer restoration test.
 
-The RPO and RTO remain design targets and have not been validated through sustained unattended operation or complete physical host recovery.
+Automatic backup recovery has also been demonstrated following temporary remote destination unavailability.
+
+The RPO and RTO remain design targets. The RPO has previously been exceeded due to prolonged destination unavailability, and complete physical host recovery has not been tested.
 
 ## Architecture
 
@@ -77,9 +92,19 @@ flowchart TD
     H --> I[Windows Backup Storage]
     E --> J[SHA-256 Verification]
     I --> J
-    J --> K[Retention Management]
+    J --> K[Retention Management and Cleanup]
+    K --> M{Successful Script Exit?}
     B --> L[System Journal]
-    C -. Planned .-> M[Failure Notifications]
+    M -->|Yes| N[ExecStartPost Heartbeat]
+    M -->|No| O[Systemd Retry Policy]
+    C -->|Execution Failure| O
+    O -->|Start Permitted| B
+    O -->|Rate Limit Reached| P[Stop Retry Attempts]
+    N --> Q[Uptime Kuma Push Monitor]
+    Q --> R{Heartbeat Overdue?}
+    R -->|Yes| S[Discord Alert]
+    R -->|No| T[Healthy Monitor]
+    N -->|Request Failure| L
 ```
 
 ## Implementation
@@ -154,7 +179,7 @@ The script performs the following operations:
 11. Performs filesystem cleanup.
 12. Returns an appropriate execution status.
 
-Additional safeguards include temporary archive filenames, strict Bash error handling, container recovery logic and protection against concurrent execution.
+Additional safeguards include temporary archive filenames, strict Bash error handling, container recovery logic, and protection against concurrent execution.
 
 ### Phase 6: Retention Management
 
@@ -202,11 +227,111 @@ Integrated the backup script with native Linux service management.
 - Established centralized execution logging through journald.
 - Validated manual service execution.
 - Validated scheduled execution using a transient systemd timer.
+- Validated permanent daily timer execution.
+- Validated automatic timer activation following a system reboot.
 - Confirmed production application availability following backup execution.
 
 The permanent timer is configured to initiate backups daily at 7 PM local system time.
 
+The persistent timer allows missed scheduled activations to be processed following system startup. Failed backup execution is handled separately through the systemd restart policy.
+
 See [Scheduled Backup Automation](scheduled-backup-automation.md) for configuration details and production validation results.
+
+### Phase 9: Backup Monitoring and Resilience
+
+**Status:** Implemented and validated — December 29, 2026
+
+Extended the automated backup infrastructure with automatic failure recovery, centralized backup freshness monitoring, and secure heartbeat reporting.
+
+#### Automatic Retry Management
+
+Implemented a systemd service drop-in configuration to retry failed backup operations.
+
+```ini
+[Unit]
+StartLimitIntervalSec=2h
+StartLimitBurst=4
+
+[Service]
+Restart=on-failure
+RestartSec=15min
+```
+
+This configuration permits automatic retries at 15-minute intervals while limiting service starts within a two-hour window.
+
+The start rate limit prevents indefinite retry execution when the backup destination remains unavailable.
+
+The policy was initially validated through an isolated transient systemd service and subsequently confirmed through production journal entries.
+
+#### Automatic Production Recovery
+
+On December 29, 2026, the production backup service successfully recovered from temporary SMB destination unavailability.
+
+| Time | Event |
+|---|---|
+| 19:00 | Scheduled backup failed |
+| 19:15 | First automatic retry failed |
+| Before 19:30 | Remote destination restored |
+| 19:30 | Second automatic retry succeeded |
+
+The successful retry completed archive creation, integrity verification, remote transfer, retention management, and filesystem cleanup.
+
+No manual restart of the backup service was required.
+
+#### Backup Freshness Monitoring
+
+Integrated the backup service with the existing Uptime Kuma monitoring infrastructure.
+
+| Setting | Configuration |
+|---|---|
+| Monitor name | Portainer Backup Freshness |
+| Monitor type | Push |
+| Heartbeat interval | 86400 seconds |
+| Retries | 0 |
+| Notification platform | Discord |
+
+The monitoring system expects a successful heartbeat within a 24-hour interval, aligning with the project's recovery point objective.
+
+Unlike conventional polling monitors, the Push monitor depends on the backup service reporting successful completion.
+
+This monitoring pattern is commonly referred to as dead man's switch monitoring.
+
+#### Secure Monitoring Integration
+
+The monitoring endpoint and authentication token are stored in a restricted configuration file:
+
+```text
+/etc/homelab/backup-heartbeat.conf
+```
+
+The configuration file is owned by root with permissions of `600`.
+
+A separate systemd drop-in configuration integrates the heartbeat request with the existing backup service:
+
+```ini
+[Service]
+ExecStartPost=-/usr/bin/curl --config /etc/homelab/backup-heartbeat.conf
+```
+
+The heartbeat executes only after successful completion of the oneshot backup script, including its cleanup operations.
+
+The monitoring request has a maximum execution time of ten seconds.
+
+The leading hyphen prevents a failed monitoring request from causing the overall backup service to report failure.
+
+This provides failure isolation between backup execution and monitoring delivery.
+
+#### Monitoring Validation
+
+- Validated successful heartbeat delivery following production backup execution.
+- Validated missed-heartbeat detection using an isolated Push monitor.
+- Confirmed Discord outage notifications.
+- Confirmed Discord recovery notifications.
+- Validated secondary command failure isolation using a transient systemd service.
+- Confirmed production container availability following implementation.
+- Confirmed continued backup timer operation and filesystem cleanup.
+
+See [Backup Monitoring and Resilience](backup-monitoring-and-resilience.md) for detailed implementation and validation documentation.
 
 ## Incident Troubleshooting
 
@@ -264,6 +389,42 @@ Corrective actions included:
 - Successfully re-executing the corrected script.
 - Verifying application availability and filesystem cleanup.
 
+### Incident 3: Remote Backup Destination Unavailability
+
+Following deployment of the permanent backup timer, multiple scheduled backup executions failed because the Windows backup destination was unavailable.
+
+Observed errors included:
+
+```text
+Network is unreachable
+No route to host
+Operation now in progress
+```
+
+#### Investigation
+
+- Reviewed scheduled backup execution history through journald.
+- Confirmed that the permanent systemd timer was activating as configured.
+- Identified that failures occurred during remote filesystem mounting.
+- Confirmed that the backup script exited before stopping the production container.
+- Restored remote destination availability.
+- Validated TCP connectivity and successful backup execution.
+
+#### Resolution
+
+Implemented automatic retries through the systemd restart policy and configured start rate limiting to prevent indefinite execution attempts.
+
+Production testing subsequently confirmed:
+
+- Automatic retry execution following failed backup attempts.
+- Enforcement of the configured start rate limit.
+- Continued operation of future scheduled backup cycles.
+- Successful automatic recovery after remote destination availability was restored.
+
+Backup freshness monitoring was also implemented to provide notification when successful backup execution has not been reported within the configured interval.
+
+These improvements reduce the operational impact of temporary destination outages but do not eliminate the underlying availability dependency.
+
 ### Lessons Learned
 
 - Validate resource paths before executing configuration changes.
@@ -274,6 +435,13 @@ Corrective actions included:
 - Syntax validation does not guarantee operational correctness.
 - Independently verify critical data protection operations.
 - Minimize production configuration changes during testing.
+- Distinguish scheduled execution from successful execution.
+- Design retry policies with appropriate intervals and execution limits.
+- Validate automatic recovery without manually restarting the affected automation.
+- Report verified outcomes rather than merely reporting process execution.
+- Separate monitoring failures from primary operational failures.
+- Use isolated fault injection to validate failure-handling mechanisms.
+- Evaluate shared infrastructure failure domains when designing monitoring solutions.
 
 ## Validation Results
 
@@ -302,10 +470,22 @@ Corrective actions included:
 | Transient timer-triggered execution | Passed |
 | Permanent timer configuration and activation | Passed |
 | Post-backup application availability | Passed |
-| Permanent daily timer execution | Pending |
-| Automatic timer activation after reboot | Pending |
-| Automatic retries | Pending |
-| Backup failure notifications | Pending |
+| Permanent daily timer execution | Passed |
+| Automatic timer activation after reboot | Passed |
+| Automatic retry execution | Passed |
+| Production start rate limit enforcement | Passed |
+| Automatic recovery following destination unavailability | Passed |
+| Monitoring credential ownership and permissions | Passed |
+| Systemd monitoring configuration validation | Passed |
+| Production backup heartbeat delivery | Passed |
+| Missed-heartbeat Discord notification | Passed — isolated test |
+| Heartbeat recovery notification | Passed — isolated test |
+| Monitoring failure isolation | Passed — isolated test |
+| Post-implementation container health | Passed |
+| Continued backup timer operation | Passed |
+| Remote filesystem cleanup | Passed |
+| Full 24-hour production heartbeat expiration | Pending |
+| Sustained unattended backup reliability | Pending |
 | Full physical host recovery | Pending |
 
 ## Security Considerations
@@ -314,16 +494,23 @@ Corrective actions included:
 - Restricted inbound firewall access.
 - Separate SMB and NTFS authorization layers.
 - Private network access only.
-- Root-owned credential storage with restricted file permissions.
+- Root-owned SMB credential storage with restricted file permissions.
+- Root-owned monitoring credential storage with restricted file permissions.
+- Monitoring authentication token excluded from service command-line arguments.
 - On-demand remote filesystem mounting.
 - No credentials or backup archives stored in public source control.
 - Separate physical backup storage.
 - Execution locking to prevent overlapping backup operations.
 - Archive integrity verification before retention operations.
+- Start rate limiting to prevent indefinite retry execution.
+- Monitoring request timeouts to prevent indefinite execution delays.
+- Failure isolation between backup operations and monitoring delivery.
 
 The backup account requires deletion permissions to support retention management. This introduces a risk if its credentials are compromised.
 
-An additional offline backup is planned to mitigate this exposure. Encryption at rest, SMB encryption enforcement and a detailed permissions audit remain areas for further evaluation.
+An additional offline backup is planned to mitigate this exposure.
+
+Encryption at rest, SMB encryption enforcement, and a detailed permissions audit remain areas for further evaluation.
 
 ## Known Limitations
 
@@ -331,24 +518,32 @@ An additional offline backup is planned to mitigate this exposure. Encryption at
 - Backup destination availability depends on Windows power management and network connectivity.
 - Scheduled execution while operating on battery power was not reliable during initial testing.
 - SMB availability while the destination is sleeping has not been validated.
-- Automatic retries and backup failure notifications have not been implemented.
-- Persistent timer configuration handles missed scheduled activations but does not retry failed backups.
+- Automatic recovery depends on the remote destination becoming available before retry attempts are exhausted.
+- Systemd start rate limiting applies within a configured time window rather than implementing a strict per-job retry counter.
+- Persistent timer configuration handles missed scheduled activations; failed executions are handled separately through the restart policy.
 - Backup archives remain vulnerable to deletion by an authorized or compromised backup account.
+- The 24-hour recovery point objective has previously been exceeded due to prolonged destination unavailability.
 - Recovery objectives remain unverified through sustained unattended operation.
 - Complete recovery to replacement physical hardware has not been tested.
 - Monitoring hosted exclusively on the primary host cannot independently detect complete host failure.
+- A successful backup with an unsuccessful heartbeat request may generate an overdue alert.
+- A successful backup occurring slightly later than the previous day's backup may generate a temporary freshness alert.
+- The full 24-hour production heartbeat expiration has not yet been observed.
+- Backup freshness monitoring confirms reported successful execution, not continuous archive integrity or recoverability.
+- Cleanup logic cannot guarantee container recovery following abrupt physical power loss or forced process termination.
 
 ## Next Steps
 
-1. Validate permanent daily timer execution.
-2. Validate automatic timer activation following a reboot.
-3. Implement availability-aware backup retries.
-4. Configure backup failure and stale-backup notifications.
-5. Expand backup coverage to Pi-hole and Uptime Kuma.
-6. Perform application-specific restoration testing.
-7. Evaluate offline backup storage.
-8. Conduct a security and permissions assessment.
+1. Validate sustained unattended backup reliability.
+2. Observe production backup freshness monitoring over multiple scheduled backup cycles.
+3. Improve remote backup destination availability.
+4. Expand backup coverage to Pi-hole and Uptime Kuma.
+5. Perform application-specific restoration testing.
+6. Evaluate offline backup storage.
+7. Evaluate independent external infrastructure monitoring.
+8. Conduct a comprehensive security and permissions assessment.
 9. Validate recovery objectives through additional operational testing.
+10. Establish periodic backup integrity and restoration validation procedures.
 
 ## Technical Competencies Demonstrated
 
@@ -357,4 +552,23 @@ An additional offline backup is planned to mitigate this exposure. Encryption at
 - TCP/IP networking
 - DHCP management
 - Firewall configuration
-- SMB and
+- SMB and CIFS filesystem integration
+- Identity and access management
+- Secure credential management
+- Docker container and volume administration
+- Backup automation
+- Archive integrity verification
+- Automated retention management
+- Disaster recovery planning
+- Application restoration testing
+- Systemd service and timer management
+- Centralized operational logging
+- Automatic retry and recovery management
+- Infrastructure monitoring and alerting
+- HTTP-based service integration
+- Failure isolation
+- Fault injection and controlled testing
+- Production incident investigation
+- Root cause analysis
+- Infrastructure resilience planning
+- Technical documentation
